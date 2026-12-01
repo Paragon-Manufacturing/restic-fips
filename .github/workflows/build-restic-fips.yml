@@ -1,0 +1,74 @@
+# .github/workflows/build-restic-fips.yml
+# Builds restic against the FIPS 140-3 Go Cryptographic Module v1.0.0 (CMVP #5247)
+# and publishes Windows + Linux zips with SHA256 sums as a GitHub release.
+# Run manually: Actions -> Build restic (FIPS) -> Run workflow -> enter restic version.
+
+name: Build restic (FIPS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      restic_version:
+        description: "restic release tag without the v (e.g. 0.18.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.restic_version }}
+      GOFIPS140: v1.0.0
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out restic source at the release tag
+        uses: actions/checkout@v4
+        with:
+          repository: restic/restic
+          ref: v${{ inputs.restic_version }}
+
+      - name: Set up Go (1.24 or newer is required for GOFIPS140)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.version=${VERSION}-fips"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o dist/restic.exe ./cmd/restic
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o dist/restic       ./cmd/restic
+
+      - name: Verify FIPS build settings are embedded
+        run: |
+          set -euo pipefail
+          for b in dist/restic.exe dist/restic; do
+            echo "== $b"
+            go version -m "$b" | tee /tmp/bi.txt
+            grep -q "GOFIPS140=v1.0.0" /tmp/bi.txt || { echo "GOFIPS140 missing from $b"; exit 1; }
+          done
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd dist
+          zip -j "restic_${VERSION}_windows_amd64_fips.zip" restic.exe
+          tar czf "restic_${VERSION}_linux_amd64_fips.tar.gz" restic
+          sha256sum *.zip *.tar.gz | tee SHA256SUMS
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.restic_version }}-fips
+          name: restic ${{ inputs.restic_version }} (GOFIPS140=v1.0.0)
+          body: |
+            restic ${{ inputs.restic_version }} built with GOFIPS140=v1.0.0
+            (Go Cryptographic Module v1.0.0, CMVP certificate #5247).
+            Use the SHA256 below as RESTIC_ZIP_SHA256 in restic-broker.
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS
